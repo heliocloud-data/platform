@@ -20,4 +20,4 @@ patches:
   patch: |
     - op: replace
       path: /spec/resources/requests/storage
-      value: 10Gi
+      value: {{ tf['outputs']['aws_efs_k8s_pvc_requests_storage']['value'] }}

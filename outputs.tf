@@ -61,6 +61,11 @@ output "efs_file_system_id" {
   value = module.efs.id
 }
 
+output "aws_efs_k8s_pvc_requests_storage" {
+  description = "The storage request for the HelioCloud EFS Shared File System's Kubernetes Persistent Volume Claim"
+  value       = var.aws_efs_k8s_pvc_requests_storage
+}
+
 output "portal_subnet_id" {
   description = "ID of the subnet containing the ec2 instances spawned by the HelioCloud User Portal."
   value       = module.heliocloud_portal.portal_subnet_id

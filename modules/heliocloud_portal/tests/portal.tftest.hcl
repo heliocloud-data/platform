@@ -47,7 +47,7 @@ run "plan_portal" {
 
   # --- IAM Role ---
   assert {
-    condition     = aws_iam_role.HelioCloud_Portal_UserRole.name == "PortalEc2Role"
+    condition     = aws_iam_role.HelioCloud_Portal_UserRole.name == "HelioCloud_default_Portal_IdentityPool_Ec2UserRole"
     error_message = "User role name mismatch."
   }
 
@@ -65,12 +65,12 @@ run "plan_portal" {
 
   # --- Identity Pool Roles ---
   assert {
-    condition     = aws_iam_role.HelioCloud_Portal_IdentityPool_AuthenticatedRole.name == "HelioCloud_Portal_IdentityPool_AuthenticatedRole"
+    condition     = aws_iam_role.HelioCloud_Portal_IdentityPool_AuthenticatedRole.name == "HelioCloud_default_Portal_IdentityPool_AuthenticatedRole"
     error_message = "Authenticated role name mismatch."
   }
 
   assert {
-    condition     = aws_iam_role.HelioCloud_Portal_IdentityPool_UnauthenticatedRole.name == "HelioCloud_Portal_IdentityPool_UnauthenticatedRole"
+    condition     = aws_iam_role.HelioCloud_Portal_IdentityPool_UnauthenticatedRole.name == "HelioCloud_default_Portal_IdentityPool_UnauthenticatedRole"
     error_message = "Unauthenticated role name mismatch."
   }
 }

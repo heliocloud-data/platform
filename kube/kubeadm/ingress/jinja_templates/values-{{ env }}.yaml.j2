@@ -4,9 +4,7 @@ ingress-nginx:
       annotations:
         service.beta.kubernetes.io/aws-load-balancer-type: "nlb"
         service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"
-    {%- if 'monitoring' in config %} 
-        service.beta.kubernetes.io/aws-load-balancer-ssl-cert: {{ config['global']['domain_certificate_arn'] }}
-    {%- endif %}
+        service.beta.kubernetes.io/aws-load-balancer-ssl-cert: {{ tf['outputs']['root_domain_cert_arn']['value'] }}
         service.beta.kubernetes.io/aws-load-balancer-ssl-ports: "https"
         service.beta.kubernetes.io/aws-load-balancer-backend-protocol: "http"
         service.beta.kubernetes.io/aws-load-balancer-attributes: "idle_timeout.timeout_seconds=120"

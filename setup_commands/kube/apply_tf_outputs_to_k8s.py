@@ -60,6 +60,7 @@ parser.add_argument("env", type=str, nargs=1, help="The name of the terraform en
 parser.add_argument("--tf_input_file", type=str, nargs='+', help="Terraform input files, defaults to './environments/<env>/terraform.tfvars.json'")
 parser.add_argument("--tf_output_file", type=str, nargs='+', help="Terraform output files, defaults to the contents of 'tofu output -var-file=environments/<env>/terraform.tfvars.json -json'")
 parser.add_argument("--environment_folder", type=str, help="The folder to load environment specific files from, defaults to '.'")
+parser.add_argument("--kube_template_src_folder", type=str, help="The folder to load the kube templates from, defaults to './kube'")
 parser.add_argument("--dest_folder", type=str, help="The folder to put the rendered templates in, defaults to the same folder as the source templates")
 
 args = parser.parse_args()
@@ -138,7 +139,8 @@ if 'heritage_params' in render_params and \
 
 render_params['env'] = env
 
-base_dir=Path("./kube").resolve()
+kube_template_src_folder = args.kube_template_src_folder if args.kube_template_src_folder is not None else "./kube"
+base_dir=Path(kube_template_src_folder).resolve()
 dest_folder = args.dest_folder
 
 if dest_folder is not None and dest_folder != "":

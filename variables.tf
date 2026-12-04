@@ -49,6 +49,11 @@ variable "aws_eks_public_subnet_02_cidr_block" {
   sensitive   = false
 }
 
+variable "qualifier" {
+  type      = string
+  sensitive = false
+  default   = "default"
+}
 variable "cluster_name" {
   type        = string
   description = "The name of the cluster"
@@ -189,6 +194,13 @@ variable "aws_efs_security_group_description" {
   description = "The description of the security group included with the HelioCloud EFS Shared File System"
   type        = string
   default     = null
+  sensitive   = false
+}
+
+variable "aws_efs_k8s_pvc_requests_storage" {
+  description = "The storage request for the HelioCloud EFS Shared File System's Kubernetes Persistent Volume Claim"
+  type        = string
+  default     = "10Gi"
   sensitive   = false
 }
 

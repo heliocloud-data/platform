@@ -1,0 +1,16 @@
+# Environment parameters for pyhc-winter-school.
+# Consumed by: setup_commands/kube/apply_tf_outputs_to_k8s.py (make k8s-prep)
+#
+# api_key values set to 'auto' are replaced with a freshly generated 64-char
+# hex token each time k8s-prep runs. Replace them with fixed 64-char hex
+# values if the tokens must remain stable across prep runs.
+heritage_params:
+  config:
+    daskhub:
+      # TODO: add JupyterHub/Daskhub admin usernames, e.g.:
+      # admin_users:
+      # - some_admin_user
+      admin_users: [knowlla1, shumapf1]
+      api_key2: "auto"
+    portal:
+      api_key: "auto"

@@ -18,17 +18,17 @@ resource "aws_acm_certificate" "HelioCloud_Certificate_Wildcard" {
   domain_name       = "*.${var.root_domain}"
   validation_method = "DNS"
 
-  lifecycle {
-    prevent_destroy = true
-  }
+  # lifecycle {
+  #   prevent_destroy = true
+  # }
 }
 
 resource "aws_route53_zone" "HelioCloud_PrimaryZone" {
   name = var.root_domain
 
-  lifecycle {
-    prevent_destroy = true
-  }
+  # lifecycle {
+  #   prevent_destroy = true
+  # }
 }
 
 resource "aws_route53_record" "HelioCloud_Daskhub_Record" {

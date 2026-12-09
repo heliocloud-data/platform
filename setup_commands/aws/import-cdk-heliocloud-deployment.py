@@ -1,17 +1,22 @@
 import argparse
 import boto3
+import botocore
 import re
+
+from botocore.exceptions import ClientError
+from botocore.errorfactory import *
 
 CLOUDFORMATION_API_SCAN_ENABLED = True
 VPC_API_SCAN_ENABLED = True
 EFS_API_SCAN_ENABLED = True
-
+EKS_NODE_GROUPS_ENABLED = False
 
 parser = argparse.ArgumentParser(description="Utility script scanning heritage CDK HelioCloud deployments and importing them into OpenTofu/Terraform files")
 
 parser.add_argument("instance_name", type=str, help="The CDK instance")
 parser.add_argument("--region", type=str, default="us-east-1", help="The AWS region")
 parser.add_argument("--eks_cluster_name", type=str, default="eks-helio", help="The name of the EKS cluster")
+parser.add_argument("--efs_file_system_id", type=str, help="The File system ID for the EFS.")
 parser.add_argument("--dump_resources", action='store_true', help="Dumps the AWS resources, used for debugging")
 parser.add_argument("--debug", action='store_true', help="Enables debug output")
 
@@ -22,6 +27,7 @@ instance_name = args.instance_name
 eks_cluster_name = args.eks_cluster_name
 dump_resources = args.dump_resources
 debug = args.debug
+efs_file_system_id = args.efs_file_system_id
 
 session = boto3.Session(
     region_name=region_name
@@ -116,11 +122,19 @@ for item in response['StackSummaries']:
           print()
           print()
 
+# TODO:
+#  Internet Gateway.
+#  Route Table Association for subnets
+#  Portal SUbnets
+
 # Filter list of resources to project from the CDK CloudFormation API Response to
 # OpenTofu/Terraform import statements.
 resources_to_project = [{
     'to': 'aws_eks_cluster.private',
     'id': eks_cluster_name,
+  }, {
+    'to': 'module.heliocloud_eks_addon_kube_proxy.aws_eks_addon.kube_proxy',
+    'id': f"{eks_cluster_name}:kube-proxy",
   }, {
     'to': 'aws_iam_role.HelioCloud_EKS_ClusterRole',
     'id_fstring_eval': {
@@ -134,16 +148,47 @@ resources_to_project = [{
       'eval': "f\"{outputs['VPC']}\""
     }
   }, {
+    'to': 'aws_internet_gateway.gw',
+    'id_fstring_eval': {
+      'stack_name_contains': [f"eksctl-{eks_cluster_name}-cluster"],
+      'do': "fetch-internet-gateway-from-subnet",
+      'key': "f\"{outputs['SubnetsPublic'].split(',')[0]}\""
+    }
+  }, {
     'to': 'aws_subnet.subnet_public_01',
     'id_fstring_eval': {
       'stack_name_contains': [f"eksctl-{eks_cluster_name}-cluster"],
       'eval': "f\"{outputs['SubnetsPublic'].split(',')[0]}\""
     }
   }, {
+    'to': 'aws_route_table.subnet_public',
+    'id_fstring_eval': {
+      'stack_name_contains': [f"eksctl-{eks_cluster_name}-cluster"],
+      'do': "fetch-route-table-from-subnet",
+      'key': "f\"{outputs['SubnetsPublic'].split(',')[0]}\"",
+      'eval': "f\"{response['RouteTables'][0]['RouteTableId']}\""
+    }
+  }, {
+    'to': 'aws_route_table_association.route_table_association_subnet_public_01',
+    'id_fstring_eval': {
+      'stack_name_contains': [f"eksctl-{eks_cluster_name}-cluster"],
+      'do': "fetch-route-table-from-subnet",
+      'key': "f\"{outputs['SubnetsPublic'].split(',')[0]}\"",
+      'eval': "f\"{outputs['SubnetsPublic'].split(',')[0]}/{response['RouteTables'][0]['RouteTableId']}\""
+    }
+  }, {
     'to': 'aws_subnet.subnet_public_02',
     'id_fstring_eval': {
       'stack_name_contains': [f"eksctl-{eks_cluster_name}-cluster"],
       'eval': "f\"{outputs['SubnetsPublic'].split(',')[1]}\""
+    }
+  }, {
+    'to': 'aws_route_table_association.route_table_association_subnet_public_02',
+    'id_fstring_eval': {
+      'stack_name_contains': [f"eksctl-{eks_cluster_name}-cluster"],
+      'do': "fetch-route-table-from-subnet",
+      'key': "f\"{outputs['SubnetsPublic'].split(',')[0]}\"",
+      'eval': "f\"{outputs['SubnetsPublic'].split(',')[1]}/{response['RouteTables'][0]['RouteTableId']}\""
     }
   }, {
     'to': 'aws_eks_node_group.mng_daskhub_service',
@@ -221,8 +266,8 @@ resources_to_project = [{
 ]
 
 security_group_descriptions_to_tf_resource = {
-  f"{instance_name}/Portal/PortalEc2SecurityGroup": "module.heliocloud_portal.aws_security_group.HelioCloud_Portal_UserSecurityGroup",
-  f"{instance_name}/Daskhub/DaskhubEFS/EfsSecurityGroup": "module.efs.aws_security_group.this[0]"
+  f"{instance_name}/Daskhub/DaskhubEFS/EfsSecurityGroup": "module.efs.aws_security_group.this[0]",
+  f"{instance_name}/Portal/PortalEc2SecurityGroup": "module.heliocloud_portal.aws_security_group.HelioCloud_Portal_UserSecurityGroup"
 }
 
 if CLOUDFORMATION_API_SCAN_ENABLED:
@@ -230,6 +275,9 @@ if CLOUDFORMATION_API_SCAN_ENABLED:
   print("# Captured CloudFormation outputs")
   print("################################################################################")
   for resource_to_project in resources_to_project:
+    if not EKS_NODE_GROUPS_ENABLED and 'eks_node_group' in resource_to_project['to']:
+      continue
+
     tf_id = None
     if 'id' in resource_to_project:
       tf_id = resource_to_project['id']
@@ -261,9 +309,55 @@ if CLOUDFORMATION_API_SCAN_ENABLED:
         for output_item in stack['Outputs']:
           outputs[output_item['OutputKey']] = output_item['OutputValue']
 
+      if 'do' in resource_to_project['id_fstring_eval']:
+        if 'fetch-route-table-from-subnet' == resource_to_project['id_fstring_eval']['do']:
+          key = eval(resource_to_project['id_fstring_eval']['key'])
+
+          ec2 = boto3.client('ec2', region_name=region_name)
+
+          response = ec2.describe_route_tables(
+              Filters=[
+                  {
+                      "Name": "association.subnet-id",
+                      "Values": [key]
+                  }
+              ]
+          )
+
+        elif 'fetch-internet-gateway-from-subnet' == resource_to_project['id_fstring_eval']['do']:
+          key = eval(resource_to_project['id_fstring_eval']['key'])
+
+          ec2 = boto3.client('ec2', region_name=region_name)
+
+          response = ec2.describe_route_tables(
+              Filters=[
+                  {
+                      "Name": "association.subnet-id",
+                      "Values": [key]
+                  }
+              ]
+          )
+
+          obj = None
+          for route_table in response['RouteTables']:
+            for route in route_table['Routes']:
+              if 'GatewayId' in route and route['GatewayId'].startswith('igw-'):
+                obj = route['GatewayId']
+                break
+
+          if obj is None:
+            print(f"# error: Unable to find internet-gateway-id for subnet {key}")
+
+          resource_to_project['id_fstring_eval']['eval'] = f"\"{obj}\""
+
+        else:
+          print("# error: Unknown do action \"{resource_to_project['id_fstring_eval']['do']}\"")
+          continue
+
+
       tf_id = eval( resource_to_project['id_fstring_eval']['eval'])
     else:
-      print(f"# error: Unable to id for {resource_to_project}")
+      print(f"# error: Unable to find id for {resource_to_project}")
       continue
 
     print("import {")
@@ -277,6 +371,17 @@ if CLOUDFORMATION_API_SCAN_ENABLED:
         print("  # error: outputs:")
         print_dict(outputs, "  # error:     ")
     else:
+      if resource_to_project['to'] == 'module.efs.aws_efs_file_system.this[0]':
+        if efs_file_system_id is not None:
+          print(f"  # Overridding CDK Output for EFS {tf_id}.")
+          tf_id = efs_file_system_id
+
+        try:
+          efs_client = boto3.client("efs", region_name=region_name)
+          response = efs_client.describe_mount_targets(FileSystemId=tf_id)
+        except ClientError as e:
+          print("  # error: CDK Output for EFS no longer exists, re-run w/ --efs_file_system_id=<>.")
+
       print(f"  id = \"{tf_id}\"")
       cached_tf_resources[resource_to_project['to']] = tf_id
     print("}")
@@ -333,6 +438,7 @@ if VPC_API_SCAN_ENABLED:
       ]
     )
     subnet_idx = 0
+    subnet_list = []
     for subnet in response['Subnets']:
       tags = index_tags(subnet)
       if 'aws-cdk:subnet-type' in tags and tags['aws-cdk:subnet-type'] == 'Public':
@@ -341,7 +447,25 @@ if VPC_API_SCAN_ENABLED:
         m = re.search("PublicSubnet([0-9]+)", logical_id)
         subnet_idx = int(m.group(1))
 
-        # HelioCloudVPCPublicSubnet2Subnet
+        while len(subnet_list) <= subnet_idx:
+          subnet_list.append(None)
+        subnet_list[subnet_idx] = subnet
+
+    for subnet_idx in range(0, len(subnet_list)):
+        subnet = subnet_list[subnet_idx]
+        if subnet is None:
+          continue
+
+        response2 = ec2_client.describe_route_tables(
+            Filters=[
+                {
+                    "Name": "association.subnet-id",
+                    "Values": [subnet['SubnetId']]
+                }
+            ]
+        )
+        route_table_id = response2['RouteTables'][0]['RouteTableId']
+
         print("import {")
         if dump_resources:
           print("#  Subnet")
@@ -349,6 +473,15 @@ if VPC_API_SCAN_ENABLED:
         print(f"  to = module.heliocloud_portal.aws_subnet.HelioCloud_Portal_Subnet_Public_0{subnet_idx}")
         print(f"  id = \"{subnet['SubnetId']}\"")
         cached_tf_resources[f"module.heliocloud_portal.aws_subnet.HelioCloud_Portal_Subnet_Public_0{subnet_idx}"] = subnet['SubnetId']
+        print("}")
+        print()
+        print("import {")
+        if dump_resources:
+          print("#  Subnet")
+          print_dict(subnet, "#   ")
+        print(f"  to = module.heliocloud_portal.aws_route_table_association.HelioCloud_Portal_RouteTableAssociation_SubnetPublic_0{subnet_idx}")
+        print(f"  id = \"{subnet['SubnetId']}/{route_table_id}\"")
+        cached_tf_resources[f"module.heliocloud_portal.aws_route_table_association.HelioCloud_Portal_RouteTableAssociation_SubnetPublic_0{subnet_idx}"] = f"{subnet['SubnetId']}/{route_table_id}"
         print("}")
         print()
 
@@ -378,6 +511,67 @@ if VPC_API_SCAN_ENABLED:
         cached_tf_resources[to] = sg['GroupId']
         print("}")
         print()
+
+
+        # response2 = ec2_client.describe_security_group_rules(MaxResults=100,
+        #                                                      Filters=[])
+        # for sgr in response2['SecurityGroupRules']:
+        #   print_dict(sgr, "#   ")
+        response2 = ec2_client.describe_security_group_rules(MaxResults=100,
+                                                             Filters=[
+                                                               {
+                                                                 'Name': 'group-id',
+                                                                  'Values': [sg['GroupId']]
+                                                               }
+                                                             ])
+        idx_by_to_tcp_port_proto = {}
+        for sgr in response2['SecurityGroupRules']:
+          if sgr['IpProtocol'] == 'tcp':
+            idx_by_to_tcp_port_proto[sgr['ToPort']] = sgr
+          # print_dict(sgr, "#   ")
+        # for rule in sg['IpPermissions']:
+        #   print(f"#  Protocol: {rule.get('IpProtocol')}")
+        #   print(f"#  {rule}")
+        #   for perm in rule.get('UserIdGroupPairs', []):
+        #     # print(f"#    From Security Group: {perm['GroupName']} (ID: {perm['GroupId']})")
+        #     print(f"#  {perm}")
+        #   if rule.get('IpRanges'):
+        #     print(f"#    CIDR ranges: {rule['IpRanges']}")
+
+        if to == 'module.heliocloud_portal.aws_security_group.HelioCloud_Portal_UserSecurityGroup':
+          ports = [8000, 443, 80, 22]
+          for port in ports:
+            if port in idx_by_to_tcp_port_proto:
+              sgr = idx_by_to_tcp_port_proto[port]
+
+              proto_name = f"Custom"
+              if port == 443:
+                proto_name = "HTTPS"
+              elif port == 80:
+                proto_name = "HTTP"
+              elif port == 22:
+                proto_name = "SSH"
+
+              print(f"# {sgr['SecurityGroupRuleId']:<23} {'IPv4':<6} {proto_name:<8} {sgr['IpProtocol'].upper():<5} {sgr['ToPort']:<6} {sgr['CidrIpv4']:<11} {sgr['Description']}")
+
+          for port in ports:
+            if port in idx_by_to_tcp_port_proto:
+              sgr = idx_by_to_tcp_port_proto[port]
+              tf_rule_name = f"TCP_{port}"
+              if port == 443:
+                tf_rule_name = "HTTPS"
+              elif port == 80:
+                tf_rule_name = "HTTP"
+              elif port == 22:
+                tf_rule_name = "SSH"
+              intl_to = f"module.heliocloud_portal.aws_vpc_security_group_ingress_rule.HelioCloud_Portal_UserSecurityGroup_IngressRule_{proto_name}"
+
+              print("import {")
+              print(f"  to = {intl_to}")
+              print(f"  id = \"{sgr['SecurityGroupRuleId']}\"")
+              print("}")
+              print()
+
       
 
 if EFS_API_SCAN_ENABLED:
@@ -394,7 +588,16 @@ if EFS_API_SCAN_ENABLED:
 
   # Call AWS API to get mount targets
   if file_system_id is not None:
-    response = efs_client.describe_mount_targets(FileSystemId=file_system_id)
+    try:
+      response = efs_client.describe_mount_targets(FileSystemId=file_system_id)
+    except ClientError as e:
+        # Fallback: check error code from response
+        if e.response['Error']['Code'] == 'FileSystemNotFound':
+            print("FileSystem not found:", e)
+            raise
+        else:
+            raise
+
     mount_targets = response.get("MountTargets", [])
 
     for mount_target in mount_targets:
